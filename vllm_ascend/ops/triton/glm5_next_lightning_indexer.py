@@ -16,6 +16,7 @@ TRITON_PREFILL_INDEX_BLOCK = 4096
 TRITON_PREFILL_INDEX_MIN_TOKENS = 512
 TRITON_PREFILL_MIN_TOKENS = 32
 TRITON_PREFILL_POOL_TILE = 2048
+TRITON_UNPACKED_WIDE_OUTER_MIN_POOLS = 32768
 TRITON_PACKED_CACHE_BYTES = 256 * 1024 * 1024
 NEG_INF_SENTINEL = torch.finfo(torch.float32).min
 # Masked request ends must sort after every valid token offset.
@@ -293,7 +294,12 @@ def glm5_next_lightning_indexer_triton(
             )
             scores = torch.empty((rows, max_pool_seq_len), dtype=torch.float32, device=query.device)
             block_pool = TRITON_POOL_CHUNK_SIZE if index32 else indexer_cache.shape[1]
-            outer_pool = max(TRITON_PREFILL_POOL_TILE, block_pool) if rows >= TRITON_PREFILL_MIN_TOKENS else block_pool
+            # FULL graphs disable cache packing. For large pool capacities,
+            # reuse qbar across more inner tiles even with few query rows.
+            use_wide_outer = rows >= TRITON_PREFILL_MIN_TOKENS or (
+                not allow_cache_packing and max_pool_seq_len >= TRITON_UNPACKED_WIDE_OUTER_MIN_POOLS
+            )
+            outer_pool = max(TRITON_PREFILL_POOL_TILE, block_pool) if use_wide_outer else block_pool
             chunks = triton.cdiv(max_pool_seq_len, outer_pool)
             _glm5_next_lightning_indexer_score_kernel[(min(rows * chunks, TRITON_MAX_PROGRAMS),)](
                 qbar,
